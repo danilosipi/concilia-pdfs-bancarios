@@ -1,3 +1,4 @@
+import logging
 import re
 from datetime import datetime, date
 from decimal import Decimal, InvalidOperation
@@ -26,6 +27,38 @@ def normalize_text(text: str) -> str:
     text = re.sub(r'[^a-z0-9\s]', '', text)
     text = re.sub(r'\s+', ' ', text).strip()
     return text
+
+
+STOPWORDS = {
+    'com', 'cartao', 'cartão', 'adicional', 'da', 'de', 'do', 'das', 'dos',
+    'e', 'para', 'no', 'na', 'em', 'por', 'cristina', 'danilo', 'aplicativo',
+    'aplicativos', 'servico', 'servicos', 'serviço', 'serviços', 'compras',
+    'compra', 'saude', 'saúde', 'televisao', 'televisão', 'viagem',
+    'manutencao', 'manutenção', 'bares', 'restaurantes', 'estacionamento',
+    'educacao', 'educação', 'assinatura', 'assinaturas',
+}
+
+
+def tokenize_relevant(text: str) -> set[str]:
+    """Extrai os termos relevantes de uma descrição para comparação semântica."""
+    normalized = normalize_text(text)
+    return {
+        token
+        for token in normalized.split()
+        if token and token not in STOPWORDS
+    }
+
+
+def has_context_match(a: str, b: str) -> bool:
+    """Retorna True se houver pelo menos um token relevante em comum entre duas descrições."""
+    btg_tokens = tokenize_relevant(a)
+    org_tokens = tokenize_relevant(b)
+    common_tokens = btg_tokens & org_tokens
+    logging.debug(
+        f"[CONTEXT CHECK] btg='{a}' org='{b}' "
+        f"btg_tokens={btg_tokens} org_tokens={org_tokens} common={common_tokens}"
+    )
+    return bool(common_tokens)
 
 
 def parse_brl_value(value_str: str) -> Optional[Decimal]:

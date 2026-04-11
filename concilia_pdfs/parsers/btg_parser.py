@@ -10,7 +10,6 @@ from concilia_pdfs.core.models import Transaction, Source
 from concilia_pdfs.utils.normalization import normalize_text, parse_brl_value, parse_date_d_mon
 from concilia_pdfs.utils.pdf_open import open_pdf
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
 YEAR_RE = re.compile(r"de\s+(20\d{2})|Fatura\s+.*?(20\d{2})", re.IGNORECASE)
 
@@ -133,7 +132,7 @@ def _extract_brl_from_line(line: str) -> Optional[float]:
 
 
 def parse_btg_pdf(pdf_path: str, pdf_password: Optional[str] = None) -> Iterator[Transaction]:
-    logging.info(f"Iniciando análise do PDF do BTG: {pdf_path}")
+    logging.debug(f"Iniciando análise do PDF do BTG: {pdf_path}")
 
     with open_pdf(pdf_path, password=pdf_password) as pdf:
         full_text = "\n".join(page.extract_text(x_tolerance=2, y_tolerance=2) or "" for page in pdf.pages)
@@ -250,4 +249,4 @@ def parse_btg_pdf(pdf_path: str, pdf_password: Optional[str] = None) -> Iterator
 
                 i += 1
 
-    logging.info(f"Finalizada a análise do PDF do BTG: {pdf_path}")
+    logging.debug(f"Finalizada a análise do PDF do BTG: {pdf_path}")

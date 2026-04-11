@@ -9,8 +9,6 @@ import pandas as pd
 from concilia_pdfs.core.models import Transaction
 from concilia_pdfs.core.reconciliation import ReconciliationResult
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
-
 
 def _to_float(d: Decimal | None) -> float | None:
     return float(d) if d is not None else None
@@ -29,6 +27,35 @@ def _tx_to_row(action: str, tx: Transaction) -> dict:
     }
 
 
+def _generate_csv_fallback(
+    card_final: str,
+    result: ReconciliationResult,
+    output_dir: Path,
+):
+    """Fallback: gera CSVs separados se Excel falhar."""
+    logging.warning(f"[CSV FALLBACK] Gerando CSVs para cartão {card_final}")
+
+    # BTG sem match
+    btg_rows = [_tx_to_row("INCLUIR", tx) for tx in result.missing_in_organize]
+    if btg_rows:
+        df_btg = pd.DataFrame(btg_rows)
+        csv_path = output_dir / f"{card_final}_btg_sem_match.csv"
+        df_btg.to_csv(csv_path, index=False, encoding="utf-8")
+        logging.info(f"[CSV] Gerado: {csv_path}")
+
+    # Organize sem match
+    org_rows = [_tx_to_row("EXCLUIR", tx) for tx in result.extra_in_organize]
+    if org_rows:
+        df_org = pd.DataFrame(org_rows)
+        csv_path = output_dir / f"{card_final}_organize_sem_match.csv"
+        df_org.to_csv(csv_path, index=False, encoding="utf-8")
+        logging.info(f"[CSV] Gerado: {csv_path}")
+
+    # Matches - se houver, mas no código atual não há
+    # Assumindo que matches seria result.matches, mas não existe
+    # Para consistência, talvez deixar vazio ou não gerar
+
+
 def generate_excel_report(
     reconciliation_results: Dict[str, ReconciliationResult],
     all_btg_txs: List[Transaction],          # mantido por compatibilidade
@@ -38,23 +65,29 @@ def generate_excel_report(
     """
     Gera Excel SOMENTE com diferenças (nunca inclui itens que bateram).
     Ordena por valor_brl (menor -> maior).
+    Com fallback para CSV se Excel falhar.
     """
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    logging.info(f"[EXCEL] Iniciando geração de relatórios em: {out_dir}")
+
     total_files = 0
 
     for card_final, result in reconciliation_results.items():
+        logging.info(f"[EXCEL] Processando cartão: {card_final}")
+
+        btg_only_rows = result.missing_in_organize
+        org_only_rows = result.extra_in_organize
         rows: list[dict] = []
 
-        for tx in result.missing_in_organize:
+        for tx in btg_only_rows:
             rows.append(_tx_to_row("INCLUIR", tx))
 
-        for tx in result.extra_in_organize:
+        for tx in org_only_rows:
             rows.append(_tx_to_row("EXCLUIR", tx))
 
         if not rows:
-            logging.info(f"Cartão {card_final}: sem diferenças. Nenhum Excel gerado.")
             continue
 
         df = pd.DataFrame(rows)
@@ -65,22 +98,37 @@ def generate_excel_report(
 
         report_path = out_dir / f"{card_final}_diferencas.xlsx"
 
-        with pd.ExcelWriter(report_path, engine="openpyxl") as writer:
-            df.to_excel(writer, sheet_name="diferencas", index=False)
+        # Remover arquivo existente se houver
+        if report_path.exists():
+            logging.warning(f"[EXCEL] Removendo arquivo anterior: {report_path}")
+            report_path.unlink()
 
-            resumo = pd.DataFrame(
-                {
-                    "campo": ["cartao", "qtd_incluir", "qtd_excluir"],
-                    "valor": [
-                        card_final,
-                        len(result.missing_in_organize),
-                        len(result.extra_in_organize),
-                    ],
-                }
-            )
-            resumo.to_excel(writer, sheet_name="resumo", index=False)
+        tmp_path = report_path.with_suffix(".tmp.xlsx")
 
-        total_files += 1
-        logging.info(f"Gerado: {report_path}")
+        try:
+            with pd.ExcelWriter(tmp_path, engine="xlsxwriter") as writer:
+                df.to_excel(writer, sheet_name="diferencas", index=False)
 
-    logging.info(f"Relatórios gerados: {total_files}")
+                resumo = pd.DataFrame(
+                    {
+                        "campo": ["cartao", "qtd_incluir", "qtd_excluir"],
+                        "valor": [
+                            card_final,
+                            len(btg_only_rows),
+                            len(org_only_rows),
+                        ],
+                    }
+                )
+                resumo.to_excel(writer, sheet_name="resumo", index=False)
+
+            tmp_path.replace(report_path)
+            logging.info(f"[EXCEL] Gerado: {report_path}")
+            total_files += 1
+
+        except Exception:
+            logging.exception(f"[EXCEL ERROR] Falha ao gerar relatório Excel: {report_path}")
+            _generate_csv_fallback(card_final, result, out_dir)
+            if tmp_path.exists():
+                tmp_path.unlink()
+
+    # logging.info(f"Relatórios gerados: {total_files}")  # Removido temporariamente para diagnóstico

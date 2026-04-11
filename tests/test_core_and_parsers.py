@@ -4,17 +4,18 @@ import re
 
 # Test amount_equal from reconciliation core
 from concilia_pdfs.core.reconciliation import amount_equal
+from concilia_pdfs.utils.normalization import tokenize_relevant, has_context_match
 
 # Test regex from parsers
 from concilia_pdfs.parsers.btg_parser import (
-    CARD_FINAL_RE as BTG_CARD_FINAL_RE,
-    TRANSACTION_RE as BTG_TRANSACTION_RE,
+    CARD_SECTION_RE as BTG_CARD_FINAL_RE,
+    TX_DEBIT_RE as BTG_TRANSACTION_RE,
     INTERNATIONAL_BASE_RE,
     CONVERSION_RE
 )
 from concilia_pdfs.parsers.organize_parser import (
     CARD_FINAL_FROM_TEXT_RE as ORG_CARD_FINAL_RE,
-    ORGANIZE_TEXT_RE
+    ORGANIZE_LINE_RE as ORGANIZE_TEXT_RE
 )
 
 
@@ -34,6 +35,26 @@ class TestCoreAndParsers(unittest.TestCase):
         self.assertFalse(
             amount_equal(Decimal("100"), Decimal("100.51"), tol=Decimal("0.5"))
         )
+
+    def test_tokenize_relevant(self):
+        self.assertEqual(
+            tokenize_relevant("Spotify do Cartão da Cristina"),
+            {"spotify"}
+        )
+        self.assertEqual(
+            tokenize_relevant("Spotify Aplicativos"),
+            {"spotify"}
+        )
+        self.assertEqual(
+            tokenize_relevant("Serasa Compras"),
+            {"serasa"}
+        )
+
+    def test_has_context_match(self):
+        self.assertTrue(has_context_match("Spotify", "Spotify Aplicativos"))
+        self.assertTrue(has_context_match("Spotify", "Spotify do Cartão da Cristina"))
+        self.assertFalse(has_context_match("Serasa", "Spotify Aplicativos"))
+        self.assertFalse(has_context_match("Uber", "Netflix Televisão"))
 
     def test_btg_regex(self):
         """Tests the regular expressions from the BTG parser."""

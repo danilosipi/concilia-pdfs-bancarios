@@ -1,6 +1,7 @@
 pdfplumber
 pandas
 openpyxl
+XlsxWriter
 rapidfuzz
 pydantic
 rich

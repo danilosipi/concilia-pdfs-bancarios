@@ -14,6 +14,23 @@ from concilia_pdfs.core.reconciliation import reconcile_transactions
 from concilia_pdfs.reporting.excel_writer import generate_excel_report
 
 
+def _load_dotenv() -> None:
+    env_path = Path(".env")
+    if not env_path.is_file():
+        return
+
+    with env_path.open("r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = value
+
+
 def _resolve_pdf_password(args) -> str | None:
     if args.pdf_password:
         return args.pdf_password
@@ -37,10 +54,13 @@ def main():
     args = parser.parse_args()
 
     log_level = logging.DEBUG if args.debug else logging.INFO
-    logging.basicConfig(level=log_level, format="%(asctime)s - %(levelname)s - %(message)s")
+    logging.basicConfig(level=log_level, format="%(asctime)s - %(levelname)s - %(message)s", force=True)
+    for noisy in ["pdfminer", "pdfplumber", "PIL", "xlsxwriter"]:
+        logging.getLogger(noisy).setLevel(logging.WARNING)
 
     logging.info("--- Iniciando Processo de Reconciliação ---")
 
+    _load_dotenv()
     pdf_password = _resolve_pdf_password(args)
 
     btg_file = Path(args.btg)
@@ -78,6 +98,9 @@ def main():
 
         org_txs = list(parse_organize_pdf(str(org_file), pdf_password=pdf_password))
         logging.info(f"[Organize] Cartão {card_final}: {len(org_txs)} transações (arquivo={org_file.name})")
+        for tx in org_txs:
+            if "spotify" in tx.description_norm:
+                logging.warning(f"[MAIN SPOTIFY] {tx}")
 
         # concilia SOMENTE este cartão
         btg_txs = btg_by_card[card_final]
@@ -92,4 +115,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    finally:
+        logging.shutdown()
+        # sys.exit(0)  # Opcional, mas pode interferir no debugger

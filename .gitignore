@@ -91,6 +91,9 @@ logs/
 *.tmp
 *.bak
 
+# Dotenv local
+.env
+
 # SQLite / databases locais
 *.sqlite3
 *.db
@@ -107,3 +110,8 @@ logs/
 # ============================
 
 .ipynb_checkpoints/
+
+# ============================
+# Outros
+# ============================
+backups/

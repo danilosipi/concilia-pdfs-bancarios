@@ -95,8 +95,8 @@ concilia-pdfs/
 ├── inputs/
 │   ├── btg.pdf
 │   └── organize_pdfs/
-│       ├── final_1748.pdf
-│       ├── final_5970.pdf
+│       ├── 1748.pdf
+│       ├── 5970.pdf
 │
 ├── outputs/
 ├── requirements.txt
