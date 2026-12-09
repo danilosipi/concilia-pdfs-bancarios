@@ -1,11 +1,13 @@
 # concilia_pdfs/parsers/organize_parser.py
 import re
+from datetime import date
+from decimal import Decimal
 from typing import Iterator, Optional
 import logging
 from pathlib import Path
 
 from concilia_pdfs.core.models import Transaction, Source
-from concilia_pdfs.utils.normalization import normalize_text, parse_brl_value, parse_date
+from concilia_pdfs.utils.normalization import MONTH_MAP, normalize_text, parse_brl_value, parse_date
 from concilia_pdfs.utils.pdf_open import open_pdf
 
 CARD_FINAL_FROM_FILENAME_RE = re.compile(r"final_(\d{4})", re.IGNORECASE)
@@ -77,6 +79,76 @@ def _create_transaction(
         raw_lines=raw_lines,
     )
 
+
+NEW_DAY_RE = re.compile(r"^(SEG|TER|QUA|QUI|SEX|S[ÁA]B|DOM),\s+(\d{1,2})\s+([A-Z]{3})\s+([+-]?[\d.]+,\d{2})$", re.IGNORECASE)
+NEW_AMOUNT_RE = re.compile(r"^([+-]?[\d.]+,\d{2})$")
+CLOSING_RE = re.compile(r"Fecha em\s+(\d{2}/\d{2}/\d{4})", re.IGNORECASE)
+WEEKDAYS = {"SEG": 0, "TER": 1, "QUA": 2, "QUI": 3, "SEX": 4, "SÁB": 5, "SAB": 5, "DOM": 6}
+
+
+def _resolve_group_date(weekday: str, day: str, month: str, closing: date) -> date:
+    # Parcelas podem ter data de compra anterior ao ano da fatura.
+    for year in range(closing.year, closing.year - 3, -1):
+        candidate = parse_date(f"{int(day):02d}/{MONTH_MAP.get(month.lower(), 0):02d}/{year}")
+        if candidate and candidate <= closing and candidate.weekday() == WEEKDAYS[weekday.upper()]:
+            return candidate
+    raise ValueError(f"[Organizze] Data de lançamento incompatível: {weekday}, {day} {month}")
+
+
+def _parse_grouped_layout(full_text: str, card_final: str) -> Iterator[Transaction]:
+    closing_match = CLOSING_RE.search(full_text)
+    closing = parse_date(closing_match.group(1)) if closing_match else None
+    if closing is None:
+        raise ValueError("[Organizze] Data de fechamento não encontrada")
+    group_date = None
+    expected = Decimal(0)
+    actual = Decimal(0)
+    description: list[str] = []
+    awaiting_category = False
+    group_count = 0
+    transactions: list[Transaction] = []
+
+    def validate_group():
+        if group_date is not None and (description or awaiting_category or not group_count or actual != expected):
+            raise ValueError(f"[Organizze] Grupo incompleto ou subtotal divergente em {group_date}")
+
+    for raw in full_text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("https://") or re.match(r"^\d{2}/\d{2}/\d{4},\s+\d{2}:\d{2}\s+Organizze$", line) or line == "Respeite o meio ambiente.":
+            continue
+        header = NEW_DAY_RE.fullmatch(line)
+        if header:
+            validate_group()
+            weekday, day, month, subtotal = header.groups()
+            group_date = _resolve_group_date(weekday, day, month, closing)
+            expected = parse_brl_value(subtotal)
+            actual = Decimal(0)
+            group_count = 0
+            continue
+        if group_date is None:
+            continue
+        if awaiting_category:
+            awaiting_category = False
+            continue
+        amount = NEW_AMOUNT_RE.fullmatch(line)
+        if amount:
+            if not description:
+                raise ValueError("[Organizze] Valor sem descrição")
+            desc = " ".join(description)
+            tx = _create_transaction(card_final, group_date.strftime("%d/%m/%Y"), desc, amount.group(1), [*description, line])
+            if tx is None:
+                raise ValueError("[Organizze] Lançamento inválido")
+            transactions.append(tx)
+            actual += parse_brl_value(amount.group(1))
+            group_count += 1
+            description.clear()
+            awaiting_category = True
+        else:
+            description.append(line)
+    validate_group()
+    yield from transactions
+
+
 def parse_organize_pdf(pdf_path: str, pdf_password: Optional[str] = None) -> Iterator[Transaction]:
     logging.debug(f"Iniciando análise do PDF do Organize: {pdf_path}")
     filename = Path(pdf_path).name
@@ -90,6 +162,10 @@ def parse_organize_pdf(pdf_path: str, pdf_password: Optional[str] = None) -> Ite
             return
 
         logging.debug(f"[CARD DETECTED] {card_final}")
+
+        if any(NEW_DAY_RE.fullmatch(line.strip()) for line in full_text.splitlines()):
+            yield from _parse_grouped_layout(full_text, card_final)
+            return
 
         all_transactions: list[Transaction] = []
         seen_transactions: set[tuple] = set()
