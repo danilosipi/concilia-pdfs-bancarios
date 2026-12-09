@@ -10,9 +10,11 @@ from rapidfuzz import fuzz
 from pydantic import BaseModel, Field
 
 from concilia_pdfs.core.models import Transaction
-from concilia_pdfs.utils.normalization import has_context_match
+from concilia_pdfs.utils.normalization import has_context_match, has_distinctive_shared_token
 
 SIMILARITY_THRESHOLD = 70  # só para desempate
+# Pares missing(BTG)+extra(ORG) com mesma data e descrição parecida viram um ALTERAR
+ALTER_PAIR_SIMILARITY = 0.78
 Q = Decimal("0.01")
 
 
@@ -30,16 +32,90 @@ def similarity(a: str, b: str) -> float:
     return fuzz.ratio(a, b) / 100.0
 
 
+def alteration_description_score(a: str, b: str) -> float:
+    """Combina ratio + token_set_ratio para alinhar descrições com sufixos extras (ex.: 'medicamento')."""
+    if not a or not b:
+        return 0.0
+    return max(
+        fuzz.ratio(a, b) / 100.0,
+        fuzz.token_set_ratio(a, b) / 100.0,
+    )
+
+
 def score_candidate(b: Transaction, c: Transaction) -> tuple[int, float]:
     days_diff = abs((b.tx_date - c.tx_date).days)
     sim_score = similarity(b.description_norm, c.description_norm)
     return (-days_diff, sim_score)
 
 
+class AlterationPair(BaseModel):
+    """Mesmo lançamento nas duas fontes, com valor divergente (ajuste em vez de excluir+incluir)."""
+
+    btg: Transaction
+    organize: Transaction
+
+
 class ReconciliationResult(BaseModel):
     card_final: str
     missing_in_organize: List[Transaction] = Field(default_factory=list)  # INCLUIR
     extra_in_organize: List[Transaction] = Field(default_factory=list)    # EXCLUIR
+    alterations: List[AlterationPair] = Field(default_factory=list)       # ALTERAR
+
+
+def _same_sign_amount(a: Decimal, b: Decimal) -> bool:
+    return (a >= 0 and b >= 0) or (a < 0 and b < 0)
+
+
+def _is_alteration_candidate(btg: Transaction, org: Transaction) -> bool:
+    if btg.tx_date != org.tx_date:
+        return False
+    if not _same_sign_amount(btg.amount, org.amount):
+        return False
+    # Comparar centavos quantizados: 141 e 141,01 são o mesmo lançamento com correção,
+    # mas amount_equal(·,·, tol=1 centavo) os trata como iguais e impedia o ALTERAR.
+    if _q(btg.amount) == _q(org.amount):
+        return False
+    if not has_context_match(btg.description_norm, org.description_norm):
+        return False
+    # Notion Fu8dto48... vs Notion ... dstudium: fuzzy baixo, mas token distintivo compartilhado
+    if has_distinctive_shared_token(btg.description_norm, org.description_norm):
+        return True
+    if alteration_description_score(btg.description_norm, org.description_norm) < ALTER_PAIR_SIMILARITY:
+        return False
+    return True
+
+
+def pair_alterations(
+    missing_btg: List[Transaction],
+    extra_org: List[Transaction],
+) -> tuple[List[AlterationPair], List[Transaction], List[Transaction]]:
+    """
+    Une um lançamento só na BTG com um só no Organize (mesma data, descrição alinhada, valor diferente).
+    Cada transação entra em no máximo um par (greedy pelo maior similarity).
+    """
+    scored: list[tuple[float, int, int]] = []
+    for i, b in enumerate(missing_btg):
+        for j, o in enumerate(extra_org):
+            if _is_alteration_candidate(b, o):
+                scored.append((alteration_description_score(b.description_norm, o.description_norm), i, j))
+    scored.sort(key=lambda t: t[0], reverse=True)
+    used_i: set[int] = set()
+    used_j: set[int] = set()
+    alterations: List[AlterationPair] = []
+    for sim, i, j in scored:
+        if i in used_i or j in used_j:
+            continue
+        used_i.add(i)
+        used_j.add(j)
+        pair = AlterationPair(btg=missing_btg[i], organize=extra_org[j])
+        alterations.append(pair)
+        logging.info(
+            f"[ALTERAR] card={missing_btg[i].card_final} data={missing_btg[i].tx_date} "
+            f"sim={sim:.2f} org={pair.organize.amount} -> btg={pair.btg.amount}"
+        )
+    remaining_btg = [missing_btg[i] for i in range(len(missing_btg)) if i not in used_i]
+    remaining_org = [extra_org[j] for j in range(len(extra_org)) if j not in used_j]
+    return alterations, remaining_btg, remaining_org
 
 
 def reconcile_transactions(
@@ -127,7 +203,7 @@ def reconcile_transactions(
                     candidates = fuzzy_candidates
 
             if not candidates:
-                logging.warning(
+                logging.debug(
                     f"[NO CANDIDATES] card={card_final} desc='{desc_norm}' amount={amt_q} btg_count={btg_count} "
                     f"org_index_keys={[k for k in org_index.keys() if abs(k) == abs(amt_q)]}"
                 )
@@ -164,10 +240,15 @@ def reconcile_transactions(
 
         extra_in_organize = [o for o in org if id(o) not in used_org_ids]
 
+        alterations, missing_in_organize, extra_in_organize = pair_alterations(
+            missing_in_organize, extra_in_organize
+        )
+
         results[card_final] = ReconciliationResult(
             card_final=card_final,
             missing_in_organize=missing_in_organize,
             extra_in_organize=extra_in_organize,
+            alterations=alterations,
         )
 
     return results

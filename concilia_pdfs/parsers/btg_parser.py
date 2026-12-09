@@ -131,6 +131,13 @@ def _extract_brl_from_line(line: str) -> Optional[float]:
     return parse_brl_value(m.group(1))
 
 
+def _same_column(a: Dict[str, Any], b: Dict[str, Any], page_mid_x: float) -> bool:
+    """True se as duas linhas estão no mesmo lado da página (evita cruzar colunas)."""
+    a_mid = (float(a["x0"]) + float(a["x1"])) / 2.0
+    b_mid = (float(b["x0"]) + float(b["x1"])) / 2.0
+    return (a_mid < page_mid_x) == (b_mid < page_mid_x)
+
+
 def parse_btg_pdf(pdf_path: str, pdf_password: Optional[str] = None) -> Iterator[Transaction]:
     logging.debug(f"Iniciando análise do PDF do BTG: {pdf_path}")
 
@@ -141,11 +148,14 @@ def parse_btg_pdf(pdf_path: str, pdf_password: Optional[str] = None) -> Iterator
         current_card_final: Optional[str] = None
 
         for page in pdf.pages:
+            x0, _y0, x1, _y1 = page.bbox
+            page_mid_x = (x0 + x1) / 2.0
             lines = _page_lines(page)
 
             i = 0
             while i < len(lines):
-                line = lines[i]["text"]
+                line_info = lines[i]
+                line = line_info["text"]
 
                 # contexto do cartão
                 msec = CARD_SECTION_RE.search(line)
@@ -158,7 +168,7 @@ def parse_btg_pdf(pdf_path: str, pdf_password: Optional[str] = None) -> Iterator
                     i += 1
                     continue
 
-                # internacional (pega BRL da conversão)
+                # internacional (pega BRL da conversão na MESMA coluna)
                 mi = INTERNATIONAL_BASE_RE.match(line)
                 if mi:
                     date_str, desc_raw, f_currency, f_amount_str = mi.groups()
@@ -170,7 +180,13 @@ def parse_btg_pdf(pdf_path: str, pdf_password: Optional[str] = None) -> Iterator
                     for j in range(1, 16):
                         if i + j >= len(lines):
                             break
-                        nxt = lines[i + j]["text"]
+                        nxt_info = lines[i + j]
+                        nxt = nxt_info["text"]
+
+                        # ignora linhas da outra coluna (layout em 2 colunas do BTG)
+                        if not _same_column(line_info, nxt_info, page_mid_x):
+                            continue
+
                         raw_lines.append(nxt)
 
                         # caso 1: já veio “Conversão para Real ... 110,88”
@@ -190,7 +206,6 @@ def parse_btg_pdf(pdf_path: str, pdf_password: Optional[str] = None) -> Iterator
                             if v is not None:
                                 brl_amount = v
                                 break
-
 
                     if brl_amount is not None:
                         tx_date = parse_date_d_mon(date_str, pdf_year)

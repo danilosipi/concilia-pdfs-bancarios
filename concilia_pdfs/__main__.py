@@ -100,7 +100,7 @@ def main():
         logging.info(f"[Organize] Cartão {card_final}: {len(org_txs)} transações (arquivo={org_file.name})")
         for tx in org_txs:
             if "spotify" in tx.description_norm:
-                logging.warning(f"[MAIN SPOTIFY] {tx}")
+                logging.debug(f"[MAIN SPOTIFY] {tx}")
 
         # concilia SOMENTE este cartão
         btg_txs = btg_by_card[card_final]

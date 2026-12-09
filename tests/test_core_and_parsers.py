@@ -1,21 +1,22 @@
 import unittest
 from decimal import Decimal
-import re
 
 # Test amount_equal from reconciliation core
 from concilia_pdfs.core.reconciliation import amount_equal
 from concilia_pdfs.utils.normalization import tokenize_relevant, has_context_match
 
-# Test regex from parsers
+# Test regex from parsers (nomes/contratos efetivos do código)
 from concilia_pdfs.parsers.btg_parser import (
-    CARD_SECTION_RE as BTG_CARD_FINAL_RE,
-    TX_DEBIT_RE as BTG_TRANSACTION_RE,
+    CARD_SECTION_RE,
+    TX_DEBIT_RE,
+    TX_CREDIT_RE,
     INTERNATIONAL_BASE_RE,
-    CONVERSION_RE
+    CONVERSION_RE,
 )
 from concilia_pdfs.parsers.organize_parser import (
-    CARD_FINAL_FROM_TEXT_RE as ORG_CARD_FINAL_RE,
-    ORGANIZE_LINE_RE as ORGANIZE_TEXT_RE
+    CARD_FINAL_FROM_TEXT_RE,
+    ORGANIZE_LINE_RE,
+    NEW_DAY_RE,
 )
 
 
@@ -57,20 +58,29 @@ class TestCoreAndParsers(unittest.TestCase):
         self.assertFalse(has_context_match("Uber", "Netflix Televisão"))
 
     def test_btg_regex(self):
-        """Tests the regular expressions from the BTG parser."""
-        # Card Final
-        self.assertIsNotNone(BTG_CARD_FINAL_RE.search("Fatura finalizada do seu cartão Final 1748"))
-        self.assertEqual(BTG_CARD_FINAL_RE.search("Cartão Final 1748").group(1), "1748")
+        """Valida regex do BTG contra o contrato efetivo dos parsers."""
+        # Seção de cartão exige o prefixo "Lançamentos do cartão"
+        card_line = "Lançamentos do cartão Final 1748"
+        self.assertIsNotNone(CARD_SECTION_RE.search(card_line))
+        self.assertEqual(CARD_SECTION_RE.search(card_line).group(1), "1748")
+        self.assertIsNone(
+            CARD_SECTION_RE.search("Fatura finalizada do seu cartão Final 1748")
+        )
 
-        # Standard Transaction
-        line = "15 Fev PAG*Prefeitura A R$ -15,50"
-        match = BTG_TRANSACTION_RE.match(line)
-        self.assertIsNotNone(match)
-        self.assertEqual(match.group(1), "15 Fev")
-        self.assertEqual(match.group(2), "PAG*Prefeitura A")
-        self.assertEqual(match.group(3), "-15,50")
+        # Débito: valor após R$ sem sinal (sinal negativo no PDF usa TX_CREDIT_RE)
+        debit = TX_DEBIT_RE.match("15 Fev PAG*Prefeitura A R$ 15,50")
+        self.assertIsNotNone(debit)
+        self.assertEqual(debit.group(1), "15 Fev")
+        self.assertEqual(debit.group(2), "PAG*Prefeitura A")
+        self.assertEqual(debit.group(3), "15,50")
 
-        # International Transaction
+        credit = TX_CREDIT_RE.match("15 Fev PAG*Prefeitura A - R$ 15,50")
+        self.assertIsNotNone(credit)
+        self.assertEqual(credit.group(1), "15 Fev")
+        self.assertEqual(credit.group(2), "PAG*Prefeitura A")
+        self.assertEqual(credit.group(3), "15,50")
+
+        # Internacional
         line_intl = "12 Fev UBER TRIP HELP.UBER.COM PEN 99,50"
         match_intl = INTERNATIONAL_BASE_RE.match(line_intl)
         self.assertIsNotNone(match_intl)
@@ -78,42 +88,48 @@ class TestCoreAndParsers(unittest.TestCase):
         self.assertEqual(match_intl.group(2), "UBER TRIP HELP.UBER.COM")
         self.assertEqual(match_intl.group(3), "PEN")
         self.assertEqual(match_intl.group(4), "99,50")
-        
-        # Conversion Line
+
+        # Conversão
         line_conv = "Conversão para Real - R$ 81,14"
         match_conv = CONVERSION_RE.search(line_conv)
         self.assertIsNotNone(match_conv)
         self.assertEqual(match_conv.group(1), "81,14")
 
     def test_organize_regex(self):
-        """Tests the regular expressions from the Organize parser."""
-        # Card Final from text
-        self.assertIsNotNone(ORG_CARD_FINAL_RE.search("Cartão de Crédito Final 1748"))
-        self.assertEqual(ORG_CARD_FINAL_RE.search("Meu Cartão Final 1748").group(1), "1748")
+        """Valida regex do Organize (layout legado e cabeçalho do layout agrupado)."""
+        self.assertIsNotNone(CARD_FINAL_FROM_TEXT_RE.search("Cartão de Crédito Final 1748"))
+        self.assertEqual(CARD_FINAL_FROM_TEXT_RE.search("Meu Cartão Final 1748").group(1), "1748")
 
-        # Text-based transaction
+        # Layout legado exige o marcador R$
         line = "20/02/2024 Uber R$ 15,30"
-        match = ORGANIZE_TEXT_RE.match(line)
+        match = ORGANIZE_LINE_RE.match(line)
         self.assertIsNotNone(match)
-        # Note: The regex was written to be simpler and has a different group structure
-        # Let's check against the file
-        # r"(\d{2}/\d{2}/\d{2,4})\s" -> group 1: date
-        # r"(.+?)\s+"                 -> group 2: description
-        # r"(-?[\d.,]+)$"              -> group 3: value
-        # This seems wrong in the test, let's correct the test based on the regex in the file.
-        # The regex is `r"(\d{2}/\d{2}/\d{2,4})\s(.+?)\s+(-?[\d.,]+)$"`
-        # So it should be 3 groups.
-        line_correct = "20/02/2024 Uber Eats 15,30" # No R$
-        match_correct = ORGANIZE_TEXT_RE.match(line_correct)
-        self.assertIsNotNone(match_correct)
-        self.assertEqual(match_correct.group(1), "20/02/2024")
-        self.assertEqual(match_correct.group(2), "Uber Eats")
-        self.assertEqual(match_correct.group(3), "15,30")
-        
-        line_negative = "21/02/2024 Estorno Spotify -59,90"
-        match_negative = ORGANIZE_TEXT_RE.match(line_negative)
+        self.assertEqual(match.group(1), "20/02/2024")
+        self.assertEqual(match.group(2), "Uber")
+        self.assertEqual(match.group(3), "15,30")
+
+        line_with_category = "04/02/2026 Omercadeiroiii Mercado R$ -19,99"
+        match_cat = ORGANIZE_LINE_RE.match(line_with_category)
+        self.assertIsNotNone(match_cat)
+        self.assertEqual(match_cat.group(1), "04/02/2026")
+        self.assertEqual(match_cat.group(2), "Omercadeiroiii Mercado")
+        self.assertEqual(match_cat.group(3), "-19,99")
+
+        # Sem R$: fora do contrato do layout legado
+        self.assertIsNone(ORGANIZE_LINE_RE.match("20/02/2024 Uber Eats 15,30"))
+
+        line_negative = "21/02/2024 Estorno Spotify R$ -59,90"
+        match_negative = ORGANIZE_LINE_RE.match(line_negative)
         self.assertIsNotNone(match_negative)
         self.assertEqual(match_negative.group(3), "-59,90")
+
+        # Cabeçalho do layout agrupado novo
+        header = NEW_DAY_RE.fullmatch("QUI, 31 DEZ -30,00")
+        self.assertIsNotNone(header)
+        self.assertEqual(header.group(1).upper(), "QUI")
+        self.assertEqual(header.group(2), "31")
+        self.assertEqual(header.group(3).upper(), "DEZ")
+        self.assertEqual(header.group(4), "-30,00")
 
 if __name__ == '__main__':
     unittest.main()

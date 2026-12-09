@@ -50,15 +50,49 @@ def tokenize_relevant(text: str) -> set[str]:
 
 
 def has_context_match(a: str, b: str) -> bool:
-    """Retorna True se houver pelo menos um token relevante em comum entre duas descrições."""
+    """
+    Retorna True se houver contexto comum entre duas descrições.
+
+    Aceita:
+    - token relevante idêntico (ex.: 'notion')
+    - token composto sem espaço (ex.: 'cap cut' ↔ 'capcut')
+    """
     btg_tokens = tokenize_relevant(a)
     org_tokens = tokenize_relevant(b)
     common_tokens = btg_tokens & org_tokens
+    if common_tokens:
+        logging.debug(
+            f"[CONTEXT CHECK] btg='{a}' org='{b}' "
+            f"btg_tokens={btg_tokens} org_tokens={org_tokens} common={common_tokens}"
+        )
+        return True
+
+    # Cap Cut vs CapCut: token de um lado aparece na forma compacta do outro
+    a_compact = normalize_text(a).replace(" ", "")
+    b_compact = normalize_text(b).replace(" ", "")
+    compound_hit = False
+    for token in btg_tokens:
+        if len(token) >= 4 and token in b_compact:
+            compound_hit = True
+            break
+    if not compound_hit:
+        for token in org_tokens:
+            if len(token) >= 4 and token in a_compact:
+                compound_hit = True
+                break
+
     logging.debug(
         f"[CONTEXT CHECK] btg='{a}' org='{b}' "
-        f"btg_tokens={btg_tokens} org_tokens={org_tokens} common={common_tokens}"
+        f"btg_tokens={btg_tokens} org_tokens={org_tokens} common=set() "
+        f"compound={compound_hit}"
     )
-    return bool(common_tokens)
+    return compound_hit
+
+
+def has_distinctive_shared_token(a: str, b: str, min_len: int = 5) -> bool:
+    """True se compartilham um token relevante com tamanho mínimo (marca/nome distintivo)."""
+    common = tokenize_relevant(a) & tokenize_relevant(b)
+    return any(len(token) >= min_len for token in common)
 
 
 def parse_brl_value(value_str: str) -> Optional[Decimal]:

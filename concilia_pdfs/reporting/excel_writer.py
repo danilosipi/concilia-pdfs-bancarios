@@ -7,24 +7,39 @@ from typing import List, Dict
 import pandas as pd
 
 from concilia_pdfs.core.models import Transaction
-from concilia_pdfs.core.reconciliation import ReconciliationResult
+from concilia_pdfs.core.reconciliation import AlterationPair, ReconciliationResult
 
 
 def _to_float(d: Decimal | None) -> float | None:
     return float(d) if d is not None else None
 
 
-def _tx_to_row(action: str, tx: Transaction) -> dict:
+def _tx_to_row(
+    action: str,
+    tx: Transaction,
+    *,
+    valor_anterior: float | None = None,
+) -> dict:
     return {
-        "acao": action,  # INCLUIR / EXCLUIR
+        "acao": action,  # INCLUIR / EXCLUIR / ALTERAR
         "cartao": tx.card_final,
         "data": tx.tx_date,
         "descricao": tx.description_raw,
         "valor_brl": _to_float(tx.amount),
+        "valor_anterior": valor_anterior,
         "fonte": tx.source.value if hasattr(tx.source, "value") else str(tx.source),
         "moeda": getattr(tx, "foreign_currency", None),
         "valor_estrangeiro": _to_float(getattr(tx, "foreign_amount", None)),
     }
+
+
+def _alter_to_row(pair: AlterationPair) -> dict:
+    """Um único lançamento: valor anterior (Organize) e valor novo (BTG)."""
+    btg = pair.btg
+    org = pair.organize
+    row = _tx_to_row("ALTERAR", btg, valor_anterior=_to_float(org.amount))
+    row["descricao_organize"] = org.description_raw
+    return row
 
 
 def _generate_csv_fallback(
@@ -34,6 +49,8 @@ def _generate_csv_fallback(
 ):
     """Fallback: gera CSVs separados se Excel falhar."""
     logging.warning(f"[CSV FALLBACK] Gerando CSVs para cartão {card_final}")
+
+    alter_rows = [_alter_to_row(p) for p in result.alterations]
 
     # BTG sem match
     btg_rows = [_tx_to_row("INCLUIR", tx) for tx in result.missing_in_organize]
@@ -49,6 +66,12 @@ def _generate_csv_fallback(
         df_org = pd.DataFrame(org_rows)
         csv_path = output_dir / f"{card_final}_organize_sem_match.csv"
         df_org.to_csv(csv_path, index=False, encoding="utf-8")
+        logging.info(f"[CSV] Gerado: {csv_path}")
+
+    if alter_rows:
+        df_alt = pd.DataFrame(alter_rows)
+        csv_path = output_dir / f"{card_final}_alterar.csv"
+        df_alt.to_csv(csv_path, index=False, encoding="utf-8")
         logging.info(f"[CSV] Gerado: {csv_path}")
 
     # Matches - se houver, mas no código atual não há
@@ -81,6 +104,9 @@ def generate_excel_report(
         org_only_rows = result.extra_in_organize
         rows: list[dict] = []
 
+        for pair in result.alterations:
+            rows.append(_alter_to_row(pair))
+
         for tx in btg_only_rows:
             rows.append(_tx_to_row("INCLUIR", tx))
 
@@ -111,9 +137,15 @@ def generate_excel_report(
 
                 resumo = pd.DataFrame(
                     {
-                        "campo": ["cartao", "qtd_incluir", "qtd_excluir"],
+                        "campo": [
+                            "cartao",
+                            "qtd_alterar",
+                            "qtd_incluir",
+                            "qtd_excluir",
+                        ],
                         "valor": [
                             card_final,
+                            len(result.alterations),
                             len(btg_only_rows),
                             len(org_only_rows),
                         ],

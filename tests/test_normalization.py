@@ -1,7 +1,12 @@
 import unittest
 from decimal import Decimal
 
-from concilia_pdfs.utils.normalization import normalize_text, parse_brl_value
+from concilia_pdfs.utils.normalization import (
+    normalize_text,
+    parse_brl_value,
+    has_context_match,
+    has_distinctive_shared_token,
+)
 
 
 class TestNormalization(unittest.TestCase):
@@ -22,6 +27,18 @@ class TestNormalization(unittest.TestCase):
         self.assertEqual(parse_brl_value("R$ -2.000,00"), Decimal("-2000.00"))
         self.assertIsNone(parse_brl_value("invalid value"))
         self.assertIsNone(parse_brl_value("1.2.3,4"))
+
+    def test_has_context_match_compound_merchant(self):
+        """Cap Cut (BTG) deve casar com CapCut (Organize)."""
+        self.assertTrue(has_context_match("cap cut", "google capcut dstudium"))
+        self.assertTrue(has_context_match("notion fu8dto480002", "notion internacional dstudium"))
+        self.assertFalse(has_context_match("uber", "netflix"))
+
+    def test_has_distinctive_shared_token(self):
+        self.assertTrue(
+            has_distinctive_shared_token("notion fu8dto480002", "notion internacional dstudium")
+        )
+        self.assertFalse(has_distinctive_shared_token("q3 bar", "outro bar"))
 
 
 if __name__ == '__main__':
