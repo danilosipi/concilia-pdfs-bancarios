@@ -129,7 +129,13 @@ class TestCoreAndParsers(unittest.TestCase):
         self.assertEqual(header.group(1).upper(), "QUI")
         self.assertEqual(header.group(2), "31")
         self.assertEqual(header.group(3).upper(), "DEZ")
-        self.assertEqual(header.group(4), "-30,00")
+        self.assertIsNone(header.group(4))
+        self.assertEqual(header.group(5), "-30,00")
+
+        header_year = NEW_DAY_RE.fullmatch("SEX, 24 OUT 0206 -181,19")
+        self.assertIsNotNone(header_year)
+        self.assertEqual(header_year.group(4), "0206")
+        self.assertEqual(header_year.group(5), "-181,19")
 
 if __name__ == '__main__':
     unittest.main()

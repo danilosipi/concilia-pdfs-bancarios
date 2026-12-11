@@ -45,6 +45,52 @@ class TestOrganizzeGroupedLayout(unittest.TestCase):
         self.assertEqual(rows[0].amount, Decimal("10"))
         self.assertEqual(rows[0].description_raw, "Loja")
 
+    def test_transaction_between_closing_and_due(self):
+        """Organizze pode listar lançamento após o fechamento e antes do vencimento."""
+        rows = self.parse(
+            "Fatura Dezembro 2026\n"
+            "Fecha em 08/12/2026 · vence em 13/12/2026\n"
+            "Lançamentos\n"
+            "SEX, 11 DEZ -16,90\n"
+            "Mensalidade Seguros BTG\n"
+            "-16,90\n"
+            "Assinaturas e serviços\n"
+            "DOM, 6 DEZ -76,96\n"
+            "Omercadeiroiii\n"
+            "-76,96\n"
+            "Mercado"
+        )
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0].tx_date, date(2026, 12, 11))
+        self.assertEqual(rows[0].amount, Decimal("16.90"))
+        self.assertEqual(rows[0].description_raw, "Mensalidade Seguros BTG")
+        self.assertEqual(rows[1].tx_date, date(2026, 12, 6))
+        self.assertEqual(rows[1].amount, Decimal("76.96"))
+
+    def test_header_with_corrupted_year_token(self):
+        """Cabeçalho com ano OCR corrompido não pode contaminar o grupo anterior."""
+        rows = self.parse(
+            "Fatura Novembro 2026\n"
+            "Fecha em 08/11/2026 · vence em 13/11/2026\n"
+            "Lançamentos\n"
+            "QUA, 20 MAI -165,34\n"
+            "Clawmasters 6/12\n"
+            "-165,34\n"
+            "Educação\n"
+            "SEX, 24 OUT 0206 -181,19\n"
+            "Uber (Internacional) - US$ 33,93\n"
+            "-181,19\n"
+            "Viagem"
+        )
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0].tx_date, date(2026, 5, 20))
+        self.assertEqual(rows[0].amount, Decimal("165.34"))
+        self.assertEqual(rows[0].description_raw, "Clawmasters 6/12")
+        # 24/10/2026 (ano 0206 -> 2026), mesmo com weekday divergente no PDF
+        self.assertEqual(rows[1].tx_date, date(2026, 10, 24))
+        self.assertEqual(rows[1].amount, Decimal("181.19"))
+        self.assertEqual(rows[1].description_raw, "Uber (Internacional) - US$ 33,93")
+
 
 if __name__ == "__main__":
     unittest.main()

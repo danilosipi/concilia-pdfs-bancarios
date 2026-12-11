@@ -1,6 +1,6 @@
 # concilia_pdfs/parsers/organize_parser.py
 import re
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Iterator, Optional
 import logging
@@ -80,17 +80,82 @@ def _create_transaction(
     )
 
 
-NEW_DAY_RE = re.compile(r"^(SEG|TER|QUA|QUI|SEX|S[ÁA]B|DOM),\s+(\d{1,2})\s+([A-Z]{3})\s+([+-]?[\d.]+,\d{2})$", re.IGNORECASE)
+# Ano opcional: PDF às vezes traz "SEX, 24 OUT 0206 -181,19" (2026 corrompido).
+NEW_DAY_RE = re.compile(
+    r"^(SEG|TER|QUA|QUI|SEX|S[ÁA]B|DOM),\s+(\d{1,2})\s+([A-Z]{3})(?:\s+(\d{2,4}))?\s+([+-]?[\d.]+,\d{2})$",
+    re.IGNORECASE,
+)
 NEW_AMOUNT_RE = re.compile(r"^([+-]?[\d.]+,\d{2})$")
 CLOSING_RE = re.compile(r"Fecha em\s+(\d{2}/\d{2}/\d{4})", re.IGNORECASE)
+DUE_RE = re.compile(r"vence em\s+(\d{2}/\d{2}/\d{4})", re.IGNORECASE)
 WEEKDAYS = {"SEG": 0, "TER": 1, "QUA": 2, "QUI": 3, "SEX": 4, "SÁB": 5, "SAB": 5, "DOM": 6}
+# Organizze às vezes lista lançamentos após o fechamento e antes do vencimento.
+POST_CLOSING_GRACE_DAYS = 14
 
 
-def _resolve_group_date(weekday: str, day: str, month: str, closing: date) -> date:
+def _invoice_date_limit(closing: date, due: Optional[date]) -> date:
+    """Limite superior para datas de lançamento da fatura."""
+    limit = closing + timedelta(days=POST_CLOSING_GRACE_DAYS)
+    if due and due > limit:
+        limit = due
+    return limit
+
+
+def _normalize_year_hint(raw: Optional[str]) -> Optional[int]:
+    """Normaliza ano impresso no cabeçalho. Retorna None se ilegível (ex.: 0206)."""
+    if not raw:
+        return None
+    token = raw.strip()
+    try:
+        year = int(token)
+    except ValueError:
+        return None
+    if year < 100:
+        year += 2000
+    if 1990 <= year <= 2100:
+        return year
+    return None
+
+
+def _resolve_group_date(
+    weekday: str,
+    day: str,
+    month: str,
+    closing: date,
+    date_limit: Optional[date] = None,
+    year_hint: Optional[str] = None,
+) -> date:
     # Parcelas podem ter data de compra anterior ao ano da fatura.
+    # Também há casos reais com data entre fechamento e vencimento (ex.: SEX 11 DEZ
+    # em fatura que fecha em 08/12 e vence em 13/12).
+    upper = date_limit or closing
+    target_weekday = WEEKDAYS[weekday.upper()]
+    month_num = MONTH_MAP.get(month.lower(), 0)
+
+    hint_year = _normalize_year_hint(year_hint)
+    if hint_year is not None:
+        hinted = parse_date(f"{int(day):02d}/{month_num:02d}/{hint_year}")
+        if hinted and hinted <= upper:
+            if hinted.weekday() != target_weekday:
+                logging.warning(
+                    f"[Organizze] Weekday divergente no cabeçalho "
+                    f"{weekday}, {day} {month} {year_hint}: usando ano impresso {hint_year}"
+                )
+            return hinted
+
+    # Ano OCR corrompido (ex.: "0206"): não contaminar grupo anterior; usar ano da fatura.
+    if year_hint is not None and hint_year is None:
+        fallback = parse_date(f"{int(day):02d}/{month_num:02d}/{closing.year}")
+        if fallback and fallback <= upper:
+            logging.warning(
+                f"[Organizze] Ano ilegível no cabeçalho "
+                f"{weekday}, {day} {month} {year_hint}: usando ano da fatura {closing.year}"
+            )
+            return fallback
+
     for year in range(closing.year, closing.year - 3, -1):
-        candidate = parse_date(f"{int(day):02d}/{MONTH_MAP.get(month.lower(), 0):02d}/{year}")
-        if candidate and candidate <= closing and candidate.weekday() == WEEKDAYS[weekday.upper()]:
+        candidate = parse_date(f"{int(day):02d}/{month_num:02d}/{year}")
+        if candidate and candidate <= upper and candidate.weekday() == target_weekday:
             return candidate
     raise ValueError(f"[Organizze] Data de lançamento incompatível: {weekday}, {day} {month}")
 
@@ -100,6 +165,9 @@ def _parse_grouped_layout(full_text: str, card_final: str) -> Iterator[Transacti
     closing = parse_date(closing_match.group(1)) if closing_match else None
     if closing is None:
         raise ValueError("[Organizze] Data de fechamento não encontrada")
+    due_match = DUE_RE.search(full_text)
+    due = parse_date(due_match.group(1)) if due_match else None
+    date_limit = _invoice_date_limit(closing, due)
     group_date = None
     expected = Decimal(0)
     actual = Decimal(0)
@@ -119,8 +187,10 @@ def _parse_grouped_layout(full_text: str, card_final: str) -> Iterator[Transacti
         header = NEW_DAY_RE.fullmatch(line)
         if header:
             validate_group()
-            weekday, day, month, subtotal = header.groups()
-            group_date = _resolve_group_date(weekday, day, month, closing)
+            weekday, day, month, year_hint, subtotal = header.groups()
+            group_date = _resolve_group_date(
+                weekday, day, month, closing, date_limit, year_hint
+            )
             expected = parse_brl_value(subtotal)
             actual = Decimal(0)
             group_count = 0
